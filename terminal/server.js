@@ -1,15 +1,15 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const express = require('express');
 const Anthropic = require('@anthropic-ai/sdk');
-const cors = require('cors');
 const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3333;
 
-app.use(cors());
+app.disable('x-powered-by');
 app.use(express.json({ limit: '4mb' }));
-app.use(express.static(path.join(__dirname)));
+app.get(['/', '/index.html'], (_, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/purify.min.js', (_, res) => res.sendFile(path.join(__dirname, 'node_modules/dompurify/dist/purify.min.js')));
 
 // ─── Agent definitions ───────────────────────────────────────────────────────
 const AGENTS = {
@@ -35,14 +35,18 @@ const AGENTS = {
   },
 };
 
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const key = process.env.ANTHROPIC_API_KEY;
+app.locals.client = key && !key.includes('PASTE-YOUR-KEY')
+  ? new Anthropic({ apiKey: key }) : null;
 
 // ─── Chat (streaming SSE) ─────────────────────────────────────────────────────
 app.post('/api/chat', async (req, res) => {
-  const { agent, messages, model } = req.body;
-  if (!messages?.length) return res.status(400).json({ error: 'No messages provided' });
+  const { agent, messages, model } = req.body || {};
+  if (!Array.isArray(messages) || !messages.length) return res.status(400).json({ error: 'No messages provided' });
 
-  const agentCfg = AGENTS[agent] || AGENTS.researcher;
+  const client = app.locals.client;
+  if (!client) return res.status(503).json({ error: 'Configure ANTHROPIC_API_KEY first' });
+  const agentCfg = Object.hasOwn(AGENTS, agent) ? AGENTS[agent] : AGENTS.researcher;
   const selectedModel = model || 'claude-sonnet-4-6';
 
   res.setHeader('Content-Type', 'text/event-stream');
@@ -68,13 +72,13 @@ app.post('/api/chat', async (req, res) => {
     });
 
     stream.on('error', (err) => {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: 'Provider request failed' })}\n\n`);
       res.end();
     });
 
-    req.on('close', () => stream.abort?.());
+    res.on('close', () => { if (!res.writableEnded) stream.abort?.(); });
   } catch (err) {
-    res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'error', error: 'Provider request failed' })}\n\n`);
     res.end();
   }
 });
@@ -85,7 +89,7 @@ app.get('/api/search', async (req, res) => {
   if (!q) return res.status(400).json({ error: 'Missing query' });
   try {
     const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
     const data = await response.json();
     res.json({
       abstract: data.Abstract,
@@ -100,7 +104,7 @@ app.get('/api/search', async (req, res) => {
         .map((t) => ({ text: t.Text, url: t.FirstURL })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Provider request failed' });
   }
 });
 
@@ -110,7 +114,7 @@ app.get('/api/wiki', async (req, res) => {
   if (!topic) return res.status(400).json({ error: 'Missing topic' });
   try {
     const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topic)}`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
     const data = await response.json();
     if (data.type === 'https://mediawiki.org/wiki/HyperSwitch/errors/not_found') {
       return res.status(404).json({ error: 'Article not found' });
@@ -122,15 +126,17 @@ app.get('/api/wiki', async (req, res) => {
       thumbnail: data.thumbnail?.source,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Provider request failed' });
   }
 });
 
 // ─── Mermaid diagram generation via Claude ────────────────────────────────────
 app.post('/api/diagram', async (req, res) => {
-  const { description, type } = req.body;
+  const { description, type } = req.body || {};
   if (!description) return res.status(400).json({ error: 'Missing description' });
   try {
+    const client = app.locals.client;
+    if (!client) return res.status(503).json({ error: 'Configure ANTHROPIC_API_KEY first' });
     const message = await client.messages.create({
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 1024,
@@ -149,7 +155,7 @@ Start directly with the diagram type keyword (graph, flowchart, sequenceDiagram,
     diagram = diagram.replace(/^```(?:mermaid)?\n?/, '').replace(/\n?```$/, '').trim();
     res.json({ diagram });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Provider request failed' });
   }
 });
 
@@ -161,20 +167,10 @@ app.get('/api/agents', (_req, res) => {
 });
 
 // ─── Start ────────────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
-  const key = process.env.ANTHROPIC_API_KEY;
-  const keyStatus = key && key !== 'sk-ant-api03-PASTE-YOUR-KEY-HERE'
-    ? `✓ API key loaded (${key.slice(0, 12)}...)`
-    : '✗ API key MISSING — add it to .env';
-
-  console.log(`
-╔══════════════════════════════════════════════╗
-║       AI MULTI-AGENT TERMINAL  v1.0.0        ║
-╠══════════════════════════════════════════════╣
-║  Server  →  http://localhost:${PORT}           ║
-║  ${keyStatus.padEnd(44)}║
-╚══════════════════════════════════════════════╝
-
-  Open http://localhost:${PORT} in your browser
-`);
-});
+module.exports = app;
+if (require.main === module) {
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`Terminal running at http://127.0.0.1:${PORT}`);
+    if (!app.locals.client) console.warn('Configure ANTHROPIC_API_KEY to enable chat and diagrams.');
+  });
+}
