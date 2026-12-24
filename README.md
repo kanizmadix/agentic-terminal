@@ -233,20 +233,22 @@ Type any command directly in the input box. Press **Tab** to autocomplete.
 ## Setup
 
 ### Requirements
-- Node.js 18+ (v23 recommended)
+- Node.js 22 or later (tested on Node.js 24)
 - An Anthropic API key — get one at https://console.anthropic.com
 
 ### Steps
 
 ```bash
 # 1. Enter the terminal folder
-cd "/Users/kanishks/Downloads/Kaniz Artifacts/terminal"
+cd terminal
 
-# 2. Install dependencies (already done if you cloned this repo)
-npm install
+# 2. Install locked dependencies and run offline checks
+npm ci --ignore-scripts
+npm test
+npm audit
 
 # 3. Create your .env file
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 Open `.env` and paste your API key:
@@ -261,7 +263,7 @@ PORT=3333
 npm start
 
 # 5. Open in browser
-open http://localhost:3333
+open http://127.0.0.1:3333
 ```
 
 For auto-reload during development:
@@ -274,7 +276,7 @@ npm run dev
 ## Project Structure
 
 ```
-Kaniz Artifacts/
+agentic-terminal/
 ├── README.md
 ├── screenshots/
 │   ├── terminal-overview.png
@@ -285,7 +287,7 @@ Kaniz Artifacts/
 │   ├── status-bar.png
 │   └── commands-autocomplete.png
 └── terminal/
-    ├── index.html          ← Full terminal UI — single self-contained file
+    ├── index.html          ← Terminal UI
     ├── server.js           ← Express backend + Anthropic API proxy + tools
     ├── package.json
     ├── .env                ← Your API key (git-ignored)
